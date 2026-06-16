@@ -57,6 +57,31 @@ function isColliding(rect1, rect2) {
     );
 }
 
+class Particle {
+    constructor(x, y, color) {
+        this.x = x;
+        this.y = y;
+        this.dx = (Math.random() - 0.5) * 200;
+        this.dy = (Math.random() - 0.5) * 200;
+        this.life = 1.0; // 1 second
+        this.color = color;
+        this.size = Math.random() * 3 + 1;
+    }
+
+    update(dt) {
+        this.x += this.dx * dt;
+        this.y += this.dy * dt;
+        this.life -= dt * 2; // fade out fast
+    }
+
+    draw(ctx) {
+        ctx.fillStyle = this.color;
+        ctx.globalAlpha = Math.max(0, this.life);
+        ctx.fillRect(this.x, this.y, this.size, this.size);
+        ctx.globalAlpha = 1.0;
+    }
+}
+
 class Projectile {
     constructor(x, y, dx, dy) {
         this.x = x;
@@ -75,10 +100,13 @@ class Projectile {
     }
 
     draw(ctx) {
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = this.color;
         ctx.fillStyle = this.color;
         ctx.beginPath();
         ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
         ctx.fill();
+        ctx.shadowBlur = 0; // reset
     }
 }
 
@@ -146,14 +174,18 @@ class Player {
 
     shoot(projectiles) {
         this.ammo--;
-        document.getElementById('ammo-count').innerText = this.ammo;
         this.currentCooldown = this.shootCooldown;
+        cameraShake = 5; // Start camera shake
 
         const centerX = this.x + this.width / 2;
         const centerY = this.y + this.height / 2;
 
-        const dx = mouse.x - centerX;
-        const dy = mouse.y - centerY;
+        // Account for current camera shake offset when aiming
+        const actualMouseX = mouse.x - currentShakeX;
+        const actualMouseY = mouse.y - currentShakeY;
+
+        const dx = actualMouseX - centerX;
+        const dy = actualMouseY - centerY;
         const length = Math.sqrt(dx * dx + dy * dy);
 
         // Normalize direction
@@ -172,8 +204,11 @@ class Player {
         const centerX = this.x + this.width / 2;
         const centerY = this.y + this.height / 2;
 
-        const dx = mouse.x - centerX;
-        const dy = mouse.y - centerY;
+        const actualMouseX = mouse.x - currentShakeX;
+        const actualMouseY = mouse.y - currentShakeY;
+
+        const dx = actualMouseX - centerX;
+        const dy = actualMouseY - centerY;
         const length = Math.sqrt(dx * dx + dy * dy);
 
         if (length > 0) {
@@ -185,6 +220,11 @@ class Player {
             ctx.lineTo(centerX + dirX * 20, centerY + dirY * 20); // Short line indicating where looking
             ctx.stroke();
         }
+
+        // Diegetic Ammo UI next to player
+        ctx.fillStyle = this.ammo > 5 ? '#00ff66' : '#ff0000'; // Green normal, red low
+        ctx.font = '12px "Share Tech Mono", monospace';
+        ctx.fillText(`AMMO ${this.ammo}`, this.x + this.width + 10, this.y + this.height);
     }
 }
 
@@ -215,8 +255,13 @@ class Door {
     }
 
     draw(ctx) {
+        if (this.isOpen) {
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = '#00ff66';
+        }
         ctx.fillStyle = this.isOpen ? this.colorOpen : this.colorClosed;
         ctx.fillRect(this.x, this.y, this.width, this.height);
+        ctx.shadowBlur = 0;
     }
 
     getSolid() {
@@ -236,8 +281,11 @@ class Terminal {
     }
 
     draw(ctx) {
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = this.color;
         ctx.fillStyle = this.color;
         ctx.fillRect(this.x, this.y, this.width, this.height);
+        ctx.shadowBlur = 0;
     }
 
     checkProximity(player) {
@@ -281,12 +329,28 @@ const terminal1 = new Terminal(240, 360, door1);
 
 const player = new Player(100, 100);
 const projectiles = [];
+const particles = [];
+
+let cameraShake = 0;
+let currentShakeX = 0;
+let currentShakeY = 0;
 
 let lastTime = performance.now();
 
 function gameLoop(time) {
     const dt = (time - lastTime) / 1000; // Delta time in seconds
     lastTime = time;
+
+    // Camera Shake logic
+    if (cameraShake > 0) {
+        currentShakeX = (Math.random() - 0.5) * cameraShake;
+        currentShakeY = (Math.random() - 0.5) * cameraShake;
+        cameraShake -= dt * 30; // decay
+    } else {
+        currentShakeX = 0;
+        currentShakeY = 0;
+        cameraShake = 0;
+    }
 
     // Build active colliders (walls + closed doors)
     const activeColliders = [...walls];
@@ -297,13 +361,16 @@ function gameLoop(time) {
     player.update(dt, activeColliders, projectiles);
 
     // Terminal logic
-    const prompt = document.getElementById('interaction-prompt');
     if (terminal1.checkProximity(player)) {
         activeTerminal = terminal1;
-        prompt.classList.remove('hidden');
     } else {
         activeTerminal = null;
-        prompt.classList.add('hidden');
+    }
+
+    // Update Particles
+    for (let i = particles.length - 1; i >= 0; i--) {
+        particles[i].update(dt);
+        if (particles[i].life <= 0) particles.splice(i, 1);
     }
 
     for (let i = projectiles.length - 1; i >= 0; i--) {
@@ -319,6 +386,10 @@ function gameLoop(time) {
                 if (p.x > wall.x && p.x < wall.x + wall.width &&
                     p.y > wall.y && p.y < wall.y + wall.height) {
                     p.active = false; // Destroy bullet
+                    // Create Sparks
+                    for (let j = 0; j < 10; j++) {
+                        particles.push(new Particle(p.x, p.y, '#ff6600'));
+                    }
                     break;
                 }
             }
@@ -332,6 +403,9 @@ function gameLoop(time) {
     // Draw
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+    ctx.save();
+    ctx.translate(currentShakeX, currentShakeY);
+
     for (const wall of walls) {
         wall.draw(ctx);
     }
@@ -339,11 +413,26 @@ function gameLoop(time) {
     door1.draw(ctx);
     terminal1.draw(ctx);
 
+    // Diegetic Interaction Prompt
+    if (activeTerminal && !door1.isOpen) {
+        ctx.fillStyle = '#ff6600'; // Cyber Orange
+        ctx.font = '14px "Share Tech Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText('[E] HACK', activeTerminal.x + activeTerminal.width / 2, activeTerminal.y - 15);
+        ctx.textAlign = 'left'; // Reset
+    }
+
     for (const p of projectiles) {
         p.draw(ctx);
     }
 
+    for (const pt of particles) {
+        pt.draw(ctx);
+    }
+
     player.draw(ctx);
+
+    ctx.restore();
 
     requestAnimationFrame(gameLoop);
 }
